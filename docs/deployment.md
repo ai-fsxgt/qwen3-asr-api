@@ -141,7 +141,30 @@ docker compose -f docker/docker-compose.yml up -d
 docker compose -f docker/docker-compose.yml down
 ```
 
-`docker/docker-compose.yml` 是唯一的 Docker 编排，只启动 vLLM 服务。端口、镜像、内存、API 密钥和外部声纹库连接可通过文件内列出的环境变量配置。PostgreSQL/pgvector 由部署环境独立维护，连接方式见[声纹识别共享库部署与准确度方案](声纹识别共享库部署与准确度方案.md)。
+`docker/docker-compose.yml` 是单链路编排，只启动一个 vLLM 服务（离线 + 实时）。端口、镜像、内存、API 密钥和外部声纹库连接可通过文件内列出的环境变量配置。PostgreSQL/pgvector 由部署环境独立维护，连接方式见[声纹识别共享库部署与准确度方案](声纹识别共享库部署与准确度方案.md)。
+
+### 多卡双链路部署
+
+多卡机器上可以用 `docker/docker-compose-dual.yml` 一次启动两个服务，离线转写和实时转写各占一张 GPU，互不抢占算力：
+
+```bash
+cp docker/config.vllm-offline.example.yaml  asr-service/config.offline.yaml
+cp docker/config.vllm-realtime.example.yaml asr-service/config.realtime.yaml
+docker compose -f docker/docker-compose-dual.yml up -d
+
+# 停止
+docker compose -f docker/docker-compose-dual.yml down
+```
+
+| 服务 | 容器 | GPU（默认） | 宿主机端口（默认） | 配置文件 | 数据 / 日志 |
+|---|---|---|---|---|---|
+| 离线 | `qwen3-asr-offline` | `ASR_OFFLINE_GPU=0` | `ASR_OFFLINE_PORT=8765` | `asr-service/config.offline.yaml` | `data/offline`、`logs/offline` |
+| 实时 | `qwen3-asr-realtime` | `ASR_REALTIME_GPU=1` | `ASR_REALTIME_PORT=8766` | `asr-service/config.realtime.yaml` | `data/realtime`、`logs/realtime` |
+
+- 实时配置关闭了对齐、说话人、声纹库和任务持久化（实时链路用不到），vLLM 显存预算约 9.4GB；离线配置保留完整离线能力，RTX 3090 上转写 2.3 小时会议实测整卡峰值约 13.2GB。
+- 两个服务共用 `asr-service/models`。实时服务在离线服务健康检查通过后才启动，避免首次启动时并发下载同一模型；首次部署要等离线服务下载完模型。
+- 内存上限可用 `ASR_OFFLINE_MEM_LIMIT`（默认 24g）和 `ASR_REALTIME_MEM_LIMIT`（默认 12g）调整；`ASR_API_KEY`、`SPEAKER_DATABASE_URL`、`ASR_VLLM_IMAGE` 与单链路编排含义相同。
+- 两份配置文件已加入 `.gitignore`，若写入 `api_key` 请勿提交。
 
 ### vLLM 原生流式镜像
 

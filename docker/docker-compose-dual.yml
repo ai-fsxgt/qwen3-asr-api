@@ -1,0 +1,80 @@
+# 多卡双链路部署：离线转写与实时转写各占一张 GPU，一键启动。
+#
+#   cp docker/config.vllm-offline.example.yaml  asr-service/config.offline.yaml
+#   cp docker/config.vllm-realtime.example.yaml asr-service/config.realtime.yaml
+#   docker compose -f docker/docker-compose-dual.yml up -d
+#
+# 实时服务等离线服务健康后再启动：两者共用模型目录，避免首次启动时并发下载同一模型。
+services:
+  asr-offline:
+    image: ${ASR_VLLM_IMAGE:-ghcr.io/ai-fsxgt/qwen3-asr-service:latest-vllm}
+    container_name: qwen3-asr-offline
+    ports:
+      - "${ASR_OFFLINE_PORT:-8765}:8765"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      # config.offline.yaml 中显式配置的同名项优先级高于环境变量。
+      ASR_API_KEY: ${ASR_API_KEY:-}
+      SPEAKER_DATABASE_URL: ${SPEAKER_DATABASE_URL:-}
+    # 长音频整段波形常驻内存，2.3 小时会议实测常驻约 14GB。
+    mem_limit: ${ASR_OFFLINE_MEM_LIMIT:-24g}
+    memswap_limit: ${ASR_OFFLINE_MEM_LIMIT:-24g}
+    volumes:
+      - type: bind
+        source: ../asr-service/config.offline.yaml
+        target: /app/config.yaml
+        bind:
+          create_host_path: false
+      - ../asr-service/models:/app/models
+      - ../asr-service/logs/offline:/app/logs
+      - ../asr-service/data/offline:/app/data
+    command:
+      - --port=8765
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/v2/health', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      # 首次启动需下载模型，耗时取决于网络。
+      start_period: 3600s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${ASR_OFFLINE_GPU:-0}"]
+              capabilities: [gpu]
+    restart: always
+
+  asr-realtime:
+    image: ${ASR_VLLM_IMAGE:-ghcr.io/ai-fsxgt/qwen3-asr-service:latest-vllm}
+    container_name: qwen3-asr-realtime
+    ports:
+      - "${ASR_REALTIME_PORT:-8766}:8765"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      ASR_API_KEY: ${ASR_API_KEY:-}
+    mem_limit: ${ASR_REALTIME_MEM_LIMIT:-12g}
+    memswap_limit: ${ASR_REALTIME_MEM_LIMIT:-12g}
+    volumes:
+      - type: bind
+        source: ../asr-service/config.realtime.yaml
+        target: /app/config.yaml
+        bind:
+          create_host_path: false
+      - ../asr-service/models:/app/models
+      - ../asr-service/logs/realtime:/app/logs
+      - ../asr-service/data/realtime:/app/data
+    command:
+      - --port=8765
+    depends_on:
+      asr-offline:
+        condition: service_healthy
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${ASR_REALTIME_GPU:-1}"]
+              capabilities: [gpu]
+    restart: always

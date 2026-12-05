@@ -1,0 +1,61 @@
+# Qwen3-ASR Service 实时转写配置示例（vLLM 模式 · 单卡 RTX 3090 24GB · 1.7B 模型）
+#
+# 只承担实时转写，关闭实时用不到的模块：对齐模型、说话人分离、声纹库、任务持久化。
+# 离线接口仍可调用，但没有词级时间戳和说话人标签；完整离线能力见 config.vllm-offline.example.yaml。
+# 用法：
+#   - 单链路部署：拷贝为 asr-service/config.yaml，配合 docker/docker-compose.yml。
+#   - 双链路部署：拷贝为 asr-service/config.realtime.yaml，配合 docker/docker-compose-dual.yml。
+# 优先级：命令行显式参数 > 本文件 > 环境变量 > 内置默认值。
+#
+# 敏感项不写入本文件：
+#   - api_key：用环境变量 ASR_API_KEY 注入；若写在本文件中，会覆盖环境变量。
+#
+# 以下配置在 vLLM 模式下不生效，已删除，请勿加回：
+#   enable_align / use_punc / max_segment / vad_speech_noise_thres / enable_stream
+#   offline_worker_count / offline_asr_batch_size / offline_batch_wait_ms
+#   stream_noise_filter / stream_energy_floor_dbfs / stream_snr_min_db
+#   speaker_threshold / speaker_min_seg_ms / speaker_realtime_confirmations
+
+# ── 基础 ──
+serve_mode: vllm              # 运行模式：vllm = vLLM 原生流式（GPU 专用，实时带 partial）
+device: cuda                  # 运行设备：vLLM 模式必须是 cuda
+model_size: 1.7b              # ASR 模型大小：1.7b 精度更高，权重约 3.9GB 显存
+model_source: modelscope      # 模型下载源：modelscope | huggingface
+
+# ── 服务 ──
+host: 0.0.0.0
+port: 8765                    # 容器内端口，宿主机映射端口在 docker-compose 文件中配置
+web: true                     # 挂载 /web-ui 演示页
+max_queue_size: 100           # 离线任务队列最大长度，超出返回 503
+
+# ── 实时转写 ──
+max_stream_sessions: 12       # 实时最大并发会话数：vLLM 推理串行，同时说话的会话过多会导致延迟堆积
+stream_max_session_seconds: 14400  # 单个会话最长时长（秒），4 小时，覆盖长会议
+stream_save_audio: true       # 保存实时录音原件（WAV），下载/删除接口要求 api_key
+stream_recording_retention_hours: 72  # 实时录音保留时长（小时），仅在服务启动时清理；0 = 永不清理
+
+# ── vLLM ──
+gpu_memory_utilization: 0.4   # vLLM 显存预算 = 该值 × 总显存（约 9.4GB）：权重 3.9GB + 激活峰值约 3.6GB + KV 缓存；
+                              # 0.35 时 KV 不足 8192 长度所需的 0.88GB，启动失败（RTX 3090 实测）
+vllm_max_model_len: 8192      # 单次推理上下文上限（token）：实时单句最长 20 秒，远小于此；
+                              # 该值决定 KV 缓存最低预留，32768 需约 3.6GB，8192 约 0.9GB
+vllm_chunk_size_sec: 1.0      # 实时流式解码块大小（秒）：越小 partial 刷新越快
+vllm_max_utterance_sec: 20    # 实时单句最长时长（秒），超过强制断句，约束上下文和显存增长
+vllm_max_state_sec: 180       # 流式解码状态最长保留时长（秒），超过重建
+vllm_end_silence_ms: 300      # 实时断句的尾部静音时长（毫秒）：越小出字越快，但停顿稍长就会把一句话切碎（默认 800）
+vllm_enable_align: false      # 实时不输出词级时间戳，不加载对齐模型（省约 1.5GB 显存）
+
+# ── 离线任务持久化 ──
+enable_task_store: false      # 不承担离线任务，不持久化任务结果
+
+# ── 说话人分离 / 声纹库 ──
+enable_speaker: false         # vLLM 实时不输出说话人标签，不加载说话人模型
+enable_speaker_db: false      # 依赖 enable_speaker，一并关闭
+
+# ── 兼容接口 ──
+enable_openai_api: true       # 挂载 OpenAI 兼容接口 /compat/openai/v1/*（含实时 WS）
+openai_sync_timeout: 600      # OpenAI 同步转写等待上限（秒），超时返回 504
+enable_dashscope_api: true    # 挂载 DashScope 兼容接口 /compat/dashscope/api/v1/*（含实时 WS）
+compat_fetch_max_mb: 1024     # DashScope file_urls 下载大小上限（MB）
+compat_fetch_timeout: 600     # DashScope file_urls 下载超时（秒）
+compat_fetch_allow_private: true  # 允许下载内网地址：仅限内网可信环境开启（存在 SSRF 风险）

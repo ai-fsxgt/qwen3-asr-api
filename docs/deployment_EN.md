@@ -141,7 +141,30 @@ docker compose -f docker/docker-compose.yml up -d
 docker compose -f docker/docker-compose.yml down
 ```
 
-`docker/docker-compose.yml` is the only Docker orchestration and starts the vLLM service. Configure its port, image, memory, API key, and external voiceprint database connection through the environment variables documented in that file. PostgreSQL/pgvector is managed separately by the deployment environment; see [Shared Voiceprint Database Deployment and Accuracy](声纹识别共享库部署与准确度方案_EN.md).
+`docker/docker-compose.yml` is the single-pipeline orchestration and starts one vLLM service (offline + realtime). Configure its port, image, memory, API key, and external voiceprint database connection through the environment variables documented in that file. PostgreSQL/pgvector is managed separately by the deployment environment; see [Shared Voiceprint Database Deployment and Accuracy](声纹识别共享库部署与准确度方案_EN.md).
+
+### Multi-GPU Dual-Pipeline Deployment
+
+On a multi-GPU host, `docker/docker-compose-dual.yml` starts two services at once, giving offline and realtime transcription a GPU each so they never compete for compute:
+
+```bash
+cp docker/config.vllm-offline.example.yaml  asr-service/config.offline.yaml
+cp docker/config.vllm-realtime.example.yaml asr-service/config.realtime.yaml
+docker compose -f docker/docker-compose-dual.yml up -d
+
+# Stop
+docker compose -f docker/docker-compose-dual.yml down
+```
+
+| Service | Container | GPU (default) | Host port (default) | Config file | Data / logs |
+|---|---|---|---|---|---|
+| Offline | `qwen3-asr-offline` | `ASR_OFFLINE_GPU=0` | `ASR_OFFLINE_PORT=8765` | `asr-service/config.offline.yaml` | `data/offline`, `logs/offline` |
+| Realtime | `qwen3-asr-realtime` | `ASR_REALTIME_GPU=1` | `ASR_REALTIME_PORT=8766` | `asr-service/config.realtime.yaml` | `data/realtime`, `logs/realtime` |
+
+- The realtime config disables the aligner, speaker diarization, voiceprint database, and task persistence (unused by the realtime pipeline), with a vLLM VRAM budget of about 9.4GB. The offline config keeps full offline capabilities; transcribing a 2.3-hour meeting on an RTX 3090 peaked at about 13.2GB for the whole card.
+- Both services share `asr-service/models`. The realtime service starts only after the offline service passes its health check, so the first start never downloads the same model concurrently; on first deployment it waits for the offline service to finish downloading models.
+- Memory limits are set by `ASR_OFFLINE_MEM_LIMIT` (default 24g) and `ASR_REALTIME_MEM_LIMIT` (default 12g); `ASR_API_KEY`, `SPEAKER_DATABASE_URL`, and `ASR_VLLM_IMAGE` mean the same as in the single-pipeline orchestration.
+- Both config files are in `.gitignore`; do not commit them if they contain an `api_key`.
 
 ### vLLM Native Streaming Image
 

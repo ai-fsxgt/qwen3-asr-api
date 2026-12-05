@@ -1,7 +1,12 @@
-# Qwen3-ASR Service 生产配置示例（vLLM 模式 · 单卡 RTX 3090 24GB · 1.7B 模型）
+# Qwen3-ASR Service 离线转写配置示例（vLLM 模式 · 单卡 RTX 3090 24GB · 1.7B 模型）
 #
-# 用法：拷贝为部署目录下的 config.yaml，由 docker-compose 挂载到容器 /app/config.yaml。
+# 含完整离线能力：词级时间戳、说话人分离、声纹库、任务持久化。实时接口同样可用（vLLM 模式恒开）。
+# 用法：
+#   - 单链路部署：拷贝为 asr-service/config.yaml，配合 docker/docker-compose.yml。
+#   - 双链路部署：拷贝为 asr-service/config.offline.yaml，配合 docker/docker-compose-dual.yml。
 # 优先级：命令行显式参数 > 本文件 > 环境变量 > 内置默认值。
+#
+# 实测显存：转写 2.3 小时真实会议，整卡峰值约 13.2GB（vLLM 8.3GB + 主进程 4.8GB），不随音频时长增长。
 #
 # 敏感项不写入本文件：
 #   - api_key：用环境变量 ASR_API_KEY 注入；若写在 config.yaml 中，会覆盖环境变量。
