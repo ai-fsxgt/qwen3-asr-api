@@ -17,5 +17,5 @@ def init_compat(*, task_manager, task_store=None, backend=None, service_info=Non
     （按开关决定挂哪些路由）。
     """
     init_openai_routes(task_manager=task_manager, service_info=service_info)
-    init_dashscope_routes(task_manager=task_manager)
+    init_dashscope_routes(task_manager=task_manager, task_store=task_store)
     init_compat_ws(backend, recording_manager=recording_manager)

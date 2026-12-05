@@ -318,6 +318,28 @@ def test_store_hooks_cancel_pending_finalized(tm_factory):
     assert ("finalize", tid, "cancelled") in store.calls
 
 
+def test_shutdown_interrupted_task_marked_failed(tm_factory):
+    # 处理函数经 is_stopping 提前返回截断结果：不能记为 completed
+    started = threading.Event()
+    store = _FakeStore()
+    tm = None
+
+    def processor(task):
+        started.set()
+        assert wait_for(lambda: tm.is_stopping, timeout=2.0)
+        return {"full_text": ""}
+
+    tm = tm_factory(start=True, processor=processor, store=store)
+    tid = tm.submit("/tmp/a.wav")
+    assert started.wait(timeout=2.0)
+    assert tm.shutdown() is True
+
+    task = tm.get_task(tid)
+    assert task["status"] == "failed"
+    assert task["error"] == "服务关闭，任务中断"
+    assert ("finalize", tid, "failed") in store.calls
+
+
 def test_store_hooks_progress(tm_factory):
     store = _FakeStore()
     tm = tm_factory(store=store)
