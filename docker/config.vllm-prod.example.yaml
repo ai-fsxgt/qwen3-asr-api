@@ -1,0 +1,82 @@
+# Qwen3-ASR Service 生产配置示例（vLLM 模式 · 单卡 RTX 3090 24GB · 1.7B 模型）
+#
+# 用法：拷贝为部署目录下的 config.yaml，由 docker-compose 挂载到容器 /app/config.yaml。
+# 优先级：命令行显式参数 > 本文件 > 环境变量 > 内置默认值。
+#
+# 敏感项不写入本文件：
+#   - api_key：用环境变量 ASR_API_KEY 注入；若写在 config.yaml 中，会覆盖环境变量。
+#   - 声纹库数据库地址：用环境变量 SPEAKER_DATABASE_URL 注入。
+#
+# 显存预算（实测参考，vLLM 启动即按预算预占，nvidia-smi 显示的是预占量而非实际用量）：
+#   - vLLM 引擎进程：约 gpu_memory_utilization × 24GB，另有 CUDA Graph 等约 2~3GB 在预算之外。
+#   - 主进程：对齐模型 + 说话人模型 + PyTorch 缓存的推理峰值，峰值随 vllm_offline_chunk_sec 增大。
+#
+# 以下配置在 vLLM 模式下不生效，已从本文件删除，请勿加回：
+#   enable_align / use_punc          → 对齐由 vllm_enable_align 控制；标点由模型原生输出
+#   max_segment / vad_speech_noise_thres → 仅 standard 模式的 FSMN-VAD 使用
+#   enable_stream                    → vLLM 模式实时接口恒开
+#   offline_worker_count / offline_asr_batch_size / offline_batch_wait_ms
+#                                    → vLLM 模式固定 1 个离线 worker，无跨任务合批
+#   stream_noise_filter / stream_energy_floor_dbfs / stream_snr_min_db
+#                                    → 仅 standard 模式实时使用
+#   speaker_threshold / speaker_min_seg_ms / speaker_realtime_confirmations
+#                                    → 所有模式均已废弃
+#   vllm_infer_batch_size            → 离线已按 vllm_offline_chunk_sec 切块逐块送入，实际恒为 1
+
+# ── 基础 ──
+serve_mode: vllm              # 运行模式：vllm = vLLM 原生流式（GPU 专用，实时带 partial）
+device: cuda                  # 运行设备：vLLM 模式必须是 cuda
+model_size: 1.7b              # ASR 模型大小：1.7b 精度更高，权重约 3.9GB 显存
+model_source: modelscope      # 模型下载源：modelscope | huggingface
+
+# ── 服务 ──
+host: 0.0.0.0
+port: 8765                    # 容器内端口，宿主机映射端口在 docker-compose.yml 中配置
+web: true                     # 挂载 /web-ui 演示页
+max_queue_size: 100           # 离线任务队列最大长度，超出返回 503
+
+# ── 实时转写 ──
+max_stream_sessions: 12       # 实时最大并发会话数：vLLM 推理串行，同时说话的会话过多会导致实时延迟堆积
+stream_save_audio: true       # 保存实时录音原件（WAV），下载/删除接口要求 api_key
+stream_recording_retention_hours: 72  # 实时录音保留时长（小时），仅在服务启动时清理；0 = 永不清理
+
+# ── vLLM ──
+gpu_memory_utilization: 0.4   # vLLM 显存预算 = 该值 × 总显存（约 9.4GB）：权重 3.9GB + 激活峰值约 3.6GB + KV 缓存；
+                              # 0.35 时 KV 仅剩 0.73GB，不足 8192 长度所需的 0.88GB，启动失败
+vllm_max_model_len: 8192      # 单次推理上下文上限（token）：60 秒音频约 750 token + 输出上限 4096，8192 足够；
+                              # 该值决定 KV 缓存最低预留，32768 需约 3.6GB，8192 约 0.9GB
+vllm_chunk_size_sec: 1.0      # 实时流式解码块大小（秒）：越小 partial 刷新越快
+vllm_max_utterance_sec: 20    # 实时单句最长时长（秒），超过强制断句，约束上下文和显存增长
+vllm_end_silence_ms: 300      # 实时断句的尾部静音时长（毫秒）：越小出字越快，但停顿稍长就会把一句话切碎（默认 800）
+vllm_enable_align: true       # 离线词级时间戳：加载对齐模型（约 1.5GB 显存，不计入 vLLM 预算）
+vllm_align_device: cuda       # 对齐模型设备：cuda 快；仍出现 OOM 时改 cpu（慢，但不占显存）
+vllm_offline_chunk_sec: 60    # 离线长音频按静音切块的时长（秒，默认 180）：越小对齐显存峰值越低、
+                              # 单块占用 GPU 越短（实时被离线阻塞的时间越短），识别质量不受影响
+
+# ── 离线任务持久化 ──
+enable_task_store: true       # 任务结果写入 data/tasks.db，重启后仍可查询
+task_retention_days: 7        # 历史任务保留天数（启动时清理）；0 = 永不清理
+
+# ── 说话人分离 ──
+enable_speaker: true          # 离线 segment.speaker 匿名标签（A/B/C…）；vLLM 模式下跑在 GPU
+speaker_max: 8                # 离线谱聚类的说话人数上限
+speaker_max_windows: 4000     # 离线滑窗数上限，超长音频均匀抽稀（防止聚类内存爆炸）
+
+# ── 声纹库（登记 + 真名识别）──
+enable_speaker_db: true       # 依赖 enable_speaker，且必须配置 api_key；数据不会自动清理
+speaker_id_threshold: 0.65    # 识别相似度阈值：低于此判为未知说话人（越高越严格）
+speaker_id_margin: 0.08       # 第一名与第二名相似度差值下限：差距太小判为未知（宁缺勿错）
+speaker_enroll_min_sec: 3.0   # 手动登记单个样本的最短有效语音（秒）
+speaker_identify_min_sec: 3.0 # 单次识别至少需要的有效语音（秒）
+speaker_auto_enroll: false    # 未识别的说话人是否自动登记入库（开启需已获数据主体同意）
+speaker_auto_enroll_min_sec: 10.0  # 自动登记的最短语音总时长（秒）
+speaker_store_audio: false    # 是否留存登记样本音频（开启会扩大合规范围）
+
+# ── 兼容接口 ──
+enable_openai_api: true       # 挂载 OpenAI 兼容接口 /compat/openai/v1/*（含实时 WS）
+openai_sync_timeout: 1800     # OpenAI 同步转写等待上限（秒），超时返回 504；
+                              # 需覆盖最长音频的处理时间（5 小时音频约 15 分钟）
+enable_dashscope_api: true    # 挂载 DashScope 兼容接口 /compat/dashscope/api/v1/*（含实时 WS）
+compat_fetch_max_mb: 1024     # DashScope file_urls 下载大小上限（MB）
+compat_fetch_timeout: 600     # DashScope file_urls 下载超时（秒）
+compat_fetch_allow_private: true  # 允许下载内网地址：仅限内网可信环境开启（存在 SSRF 风险）
