@@ -110,6 +110,6 @@ DashScope 风格 `{"code","message","request_id"}`：
 | 400 | `InvalidParameter` | 缺 X-DashScope-Async、file_urls 为空/超 16 个 |
 | 401 | `InvalidApiKey` | 鉴权失败 |
 | 404 | `UNKNOWN_TASK` | task_id 不存在/已过期/服务重启后丢失 |
-| 子任务 | `FAILED` + code | 下载失败/SSRF 拒绝/转写失败/队列繁忙（`Throttling`）（在 `results[].subtask_status`）|
+| 子任务 | `FAILED` + code | 下载失败/SSRF 拒绝/转写失败/队列繁忙（`Throttling`）/结果已过期（`ResultExpired`，未开启任务持久化且完成超过 1 小时）（在 `results[].subtask_status`）|
 
 > 需本地文件上传/HTTP 流式见 [OpenAI 兼容接口](openai.md)；与原生 v2 的取舍见[兼容接口概览](../compat.md#与原生-v2-的取舍)。

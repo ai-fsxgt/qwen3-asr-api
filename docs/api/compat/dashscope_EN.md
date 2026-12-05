@@ -110,6 +110,6 @@ DashScope style `{"code","message","request_id"}`:
 | 400 | `InvalidParameter` | missing X-DashScope-Async, empty/>16 file_urls |
 | 401 | `InvalidApiKey` | auth failure |
 | 404 | `UNKNOWN_TASK` | task_id missing/expired/lost after restart |
-| subtask | `FAILED` + code | download failure/SSRF reject/transcription failure/queue busy (`Throttling`) (in `results[].subtask_status`) |
+| subtask | `FAILED` + code | download failure/SSRF reject/transcription failure/queue busy (`Throttling`)/result expired (`ResultExpired`, task store disabled and finished over 1 hour ago) (in `results[].subtask_status`) |
 
 > For local file upload / HTTP streaming see [OpenAI Compatibility API](openai_EN.md); for compat-vs-native tradeoffs see the [Compatibility APIs Overview](../compat_EN.md#compat-vs-native-v2).

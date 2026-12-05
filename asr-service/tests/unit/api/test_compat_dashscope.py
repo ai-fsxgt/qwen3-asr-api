@@ -55,11 +55,11 @@ def ds_client(monkeypatch):
     from app.api.compat import dashscope_routes
     from app.api.compat.errors import register_compat_exception_handlers
 
-    def _make(task_manager=None, api_key="", fetch=_ok_fetch):
+    def _make(task_manager=None, api_key="", fetch=_ok_fetch, task_store=None):
         monkeypatch.setattr(cfg, "API_KEY", api_key)
         monkeypatch.setattr(dashscope_routes, "fetch_to_local", fetch)
         dashscope_routes._registry.clear()
-        dashscope_routes.init_dashscope_routes(task_manager=task_manager)
+        dashscope_routes.init_dashscope_routes(task_manager=task_manager, task_store=task_store)
         app = FastAPI()
         register_compat_exception_handlers(app)
         app.include_router(dashscope_routes.build_dashscope_router())
@@ -232,6 +232,44 @@ def test_x_forwarded_host(ds_client, monkeypatch):
                               "X-Forwarded-Host": "real.example.com"}
                      ).json()["output"]["results"][0]["transcription_url"]
     assert url.startswith("https://real.example.com/")
+
+
+# ─── 内存任务过期（TTL 清理）───
+
+class ExpiredTM(FakeTM):
+    """子任务已从内存清理：get_task 恒返回 None。"""
+
+    def get_task(self, task_id):
+        return None
+
+
+class FakeStore:
+    def __init__(self, tasks):
+        self.tasks = tasks
+
+    def get_task(self, task_id):
+        return self.tasks.get(task_id)
+
+
+def test_expired_in_memory_falls_back_to_store(ds_client):
+    store = FakeStore({"inner-0": {"status": "completed", "result": RESULT}})
+    client = ds_client(task_manager=ExpiredTM(), task_store=store)
+    tid = _submit(client, ["http://x/a.wav"]).json()["output"]["task_id"]
+
+    out = client.get(f"/compat/dashscope/api/v1/tasks/{tid}").json()["output"]
+    assert out["task_status"] == "SUCCEEDED"
+    doc = client.get(f"/compat/dashscope/api/v1/tasks/{tid}/transcription/0").json()
+    assert doc["transcripts"][0]["text"] == "你好世界"
+
+
+def test_expired_everywhere_marks_subtask_failed(ds_client):
+    client = ds_client(task_manager=ExpiredTM(), task_store=FakeStore({}))
+    tid = _submit(client, ["http://x/a.wav"]).json()["output"]["task_id"]
+
+    out = client.get(f"/compat/dashscope/api/v1/tasks/{tid}").json()["output"]
+    assert out["task_status"] == "FAILED"
+    sub = out["results"][0]
+    assert sub["subtask_status"] == "FAILED" and sub["code"] == "ResultExpired"
 
 
 # ─── 未知任务 / 鉴权 ───

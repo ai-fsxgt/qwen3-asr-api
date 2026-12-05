@@ -37,6 +37,7 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 
 # 运行时依赖（由 init_dashscope_routes 注入）
 _task_manager = None
+_task_store = None
 
 # 父任务注册表（内存 + TTL）
 _registry: dict = {}
@@ -63,10 +64,11 @@ class ParentRec:
     last_access: float       # TTL 基于最后访问，避免活跃长轮询任务被误删
 
 
-def init_dashscope_routes(*, task_manager):
-    """注入运行时依赖：task_manager 入队/查询。"""
-    global _task_manager
+def init_dashscope_routes(*, task_manager, task_store=None):
+    """注入运行时依赖：task_manager 入队/查询；task_store 查询内存已清理的历史任务。"""
+    global _task_manager, _task_store
     _task_manager = task_manager
+    _task_store = task_store
 
 
 async def verify_dashscope_key(
@@ -106,6 +108,14 @@ def _external_base(request: Request) -> str:
     host = (request.headers.get("x-forwarded-host")
             or request.headers.get("host") or request.url.netloc)
     return f"{proto}://{host}"
+
+
+async def _get_inner_task(inner_id: str) -> dict | None:
+    """子任务查询：内存未命中（完成后超 TTL 被清理）时查持久化库。"""
+    task = _task_manager.get_task(inner_id)
+    if not task and _task_store is not None:
+        task = await asyncio.to_thread(_task_store.get_task, inner_id)
+    return task
 
 
 def _transcription_url(request: Request, task_id: str, idx: int) -> str:
@@ -207,10 +217,14 @@ async def query_task(task_id: str, request: Request):
         elif sub.inner_id is None:        # 尚未入队（后台进行中）
             st, url = "PENDING", None
         else:
-            t = _task_manager.get_task(sub.inner_id) or {}
-            st = v2status_to_dashscope(t.get("status", "pending"))
-            url = (_transcription_url(request, task_id, sub.idx)
-                   if t.get("status") == "completed" else None)
+            t = await _get_inner_task(sub.inner_id)
+            if t is None:                 # 内存与持久化库均无：结果已过期（固定终态）
+                sub.status, sub.code, sub.message = "FAILED", "ResultExpired", "转写结果已过期"
+                st, url = "FAILED", None
+            else:
+                st = v2status_to_dashscope(t.get("status"))
+                url = (_transcription_url(request, task_id, sub.idx)
+                       if t.get("status") == "completed" else None)
         results.append({
             "file_url": sub.file_url,
             "transcription_url": url,
@@ -236,7 +250,7 @@ async def get_transcription(task_id: str, idx: int):
     sub = next((s for s in rec.subtasks if s.idx == idx), None)
     if sub is None or sub.inner_id is None:
         raise DashScopeCompatError(404, "子任务不存在或未就绪", code="UNKNOWN_TASK")
-    t = _task_manager.get_task(sub.inner_id)
+    t = await _get_inner_task(sub.inner_id)
     if not t or t.get("status") != "completed":
         raise DashScopeCompatError(404, "转写结果尚未就绪", code="UNKNOWN_TASK")
     return result_to_dashscope_transcript(t.get("result") or {}, sub.file_url)

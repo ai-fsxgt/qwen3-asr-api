@@ -212,6 +212,12 @@ class TaskManager:
                         task["error"] = "任务已取消，返回部分结果"
                         task["finished_at"] = datetime.now().isoformat()
                         logger.info(f"任务已取消 (processing, partial): {task_id}")
+                    elif self._stop_event.is_set():
+                        # 停服时处理函数经 is_stopping 提前返回的是截断结果，不能记为完成
+                        task["status"] = "failed"
+                        task["error"] = "服务关闭，任务中断"
+                        task["finished_at"] = datetime.now().isoformat()
+                        logger.warning(f"服务关闭，任务中断: {task_id}")
                     else:
                         task["status"] = "completed"
                         task["progress"] = 1.0
